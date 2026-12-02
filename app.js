@@ -1,8 +1,22 @@
 import { MeshtasticBleClient } from './ble.js';
-import { DATA_PAYLOAD_LEN, formatNodeId, TEXT_MESSAGE_APP, utf8ByteLength } from './proto.js';
+import {
+  DATA_PAYLOAD_LEN,
+  formatNodeId,
+  generatePacketId,
+  ROUTING_APP,
+  TEXT_MESSAGE_APP,
+  utf8ByteLength,
+} from './proto.js';
 
 const STORAGE_KEY = 'mesh_sender_state_v1';
 const ROLE_LABELS = { 0: 'Disabled', 1: 'Primary', 2: 'Secondary' };
+const ROUTING_HINTS = {
+  MAX_RETRANSMIT: 'No nearby mesh node rebroadcasted the packet.',
+  NO_CHANNEL: 'Target channel is disabled or missing on your radio.',
+  DUTY_CYCLE_LIMIT: 'Radio hit its regional airtime duty-cycle limit.',
+  NO_ROUTE: 'No route to destination node.',
+  TIMEOUT: 'Mesh acknowledgment timed out.',
+};
 
 const el = {
   statusBadge: document.getElementById('statusBadge'),
@@ -30,6 +44,12 @@ const el = {
   customBytes: document.getElementById('customBytes'),
   sendBtn: document.getElementById('sendBtn'),
   sendFeedback: document.getElementById('sendFeedback'),
+  txDebugBox: document.getElementById('txDebugBox'),
+  txPacketId: document.getElementById('txPacketId'),
+  txStepBle: document.getElementById('txStepBle'),
+  txStepQueue: document.getElementById('txStepQueue'),
+  txStepAck: document.getElementById('txStepAck'),
+  txDetail: document.getElementById('txDetail'),
   logList: document.getElementById('logList'),
   clearLogBtn: document.getElementById('clearLogBtn'),
 };
@@ -50,6 +70,7 @@ const state = {
   deviceName: '',
   radioNodeId: '',
   channels: new Map(),
+  lastTx: null,
 };
 
 function loadSavedState() {
@@ -239,6 +260,39 @@ function render() {
   const emptyVar = isSensor && state.variable === '__custom__' && state.customVar.trim().length === 0;
   const overLimit = byteLen > DATA_PAYLOAD_LEN;
   el.sendBtn.disabled = !state.connected || state.sending || emptyCustom || emptyVar || overLimit;
+
+  renderTxDebug();
+}
+
+function setTxStep(targetEl, text, tone) {
+  targetEl.textContent = text;
+  targetEl.className = tone ? `tx-val tx-${tone}` : 'tx-val';
+}
+
+function formatPacketMeta(packet) {
+  const parts = [];
+  if (packet.hopStart > 0) {
+    const hops = Math.max(0, packet.hopStart - packet.hopLimit);
+    parts.push(`${hops}/${packet.hopStart} hops`);
+  }
+  if (packet.rxSnr) parts.push(`SNR ${packet.rxSnr.toFixed(1)} dB`);
+  if (packet.rxRssi) parts.push(`RSSI ${packet.rxRssi} dBm`);
+  if (packet.relayNode) parts.push(`relay 0x${(packet.relayNode & 0xff).toString(16).padStart(2, '0')}`);
+  return parts.join(', ');
+}
+
+function renderTxDebug() {
+  const tx = state.lastTx;
+  if (!tx) {
+    el.txDebugBox.classList.add('hidden');
+    return;
+  }
+  el.txDebugBox.classList.remove('hidden');
+  el.txPacketId.textContent = `#${tx.packetId} · Ch ${tx.channelIndex}`;
+  setTxStep(el.txStepBle, tx.bleText, tx.bleTone);
+  setTxStep(el.txStepQueue, tx.queueText, tx.queueTone);
+  setTxStep(el.txStepAck, tx.ackText, tx.ackTone);
+  el.txDetail.textContent = tx.detail;
 }
 
 const ble = new MeshtasticBleClient({
@@ -267,10 +321,55 @@ const ble = new MeshtasticBleClient({
       addLog(`Synced ${state.channels.size} channel slot(s).`);
     }
 
+    if (msg.queueStatus && state.lastTx && msg.queueStatus.meshPacketId === state.lastTx.packetId) {
+      const qs = msg.queueStatus;
+      if (qs.res === 0) {
+        state.lastTx.queueText = `Queued (${qs.free}/${qs.maxlen} free)`;
+        state.lastTx.queueTone = 'ok';
+        addLog(`TX #${qs.meshPacketId} queued on radio (${qs.free}/${qs.maxlen} free).`);
+      } else {
+        state.lastTx.queueText = `Error (res=${qs.res})`;
+        state.lastTx.queueTone = 'err';
+        state.lastTx.ackText = 'Not transmitted';
+        state.lastTx.ackTone = 'err';
+        state.lastTx.detail = `Radio rejected packet from TX queue (code ${qs.res}).`;
+        addLog(`TX #${qs.meshPacketId} queue error: res=${qs.res}`);
+      }
+      renderTxDebug();
+    }
+
+    if (msg.packet?.decoded?.portnum === ROUTING_APP) {
+      const reqId = msg.packet.decoded.requestId;
+      const routing = msg.packet.decoded.routing || { errorReason: 0, errorName: 'NONE' };
+      const meta = formatPacketMeta(msg.packet);
+      const isMatch = state.lastTx && reqId === state.lastTx.packetId;
+
+      if (routing.errorReason === 0) {
+        addLog(`ACK #${reqId}${meta ? ` (${meta})` : ''}`);
+        if (isMatch) {
+          state.lastTx.ackText = 'Implicit ACK';
+          state.lastTx.ackTone = 'ok';
+          state.lastTx.detail = meta
+            ? `Rebroadcast heard on mesh (${meta}).`
+            : 'At least one nearby mesh node heard and rebroadcasted your packet.';
+        }
+      } else {
+        const hint = ROUTING_HINTS[routing.errorName] || `Routing error: ${routing.errorName}.`;
+        addLog(`NAK #${reqId}: ${routing.errorName}${meta ? ` (${meta})` : ''}`);
+        if (isMatch) {
+          state.lastTx.ackText = `Failed (${routing.errorName})`;
+          state.lastTx.ackTone = 'err';
+          state.lastTx.detail = meta ? `${hint} (${meta})` : hint;
+        }
+      }
+      renderTxDebug();
+    }
+
     if (msg.packet?.decoded?.portnum === TEXT_MESSAGE_APP) {
       const text = new TextDecoder().decode(msg.packet.decoded.payload);
       const from = formatNodeId(msg.packet.from);
-      addLog(`RX Ch ${msg.packet.channel} ${from}: ${text}`);
+      const meta = formatPacketMeta(msg.packet);
+      addLog(`RX Ch ${msg.packet.channel} ${from}${meta ? ` [${meta}]` : ''}: ${text}`);
     }
   },
   onDisconnect() {
@@ -399,12 +498,36 @@ function bindEvents() {
 
     state.sending = true;
     setFeedback('');
+    const packetId = generatePacketId();
+    state.lastTx = {
+      packetId,
+      channelIndex: state.channelIndex,
+      bleText: 'Writing...',
+      bleTone: 'pending',
+      queueText: 'Waiting...',
+      queueTone: 'pending',
+      ackText: 'Waiting...',
+      ackTone: 'pending',
+      detail: 'Sending packet over BLE to your radio...',
+    };
     render();
     try {
-      const packetId = await ble.sendText(payload, state.channelIndex);
+      await ble.sendText(payload, state.channelIndex, packetId);
+      state.lastTx.bleText = 'Sent';
+      state.lastTx.bleTone = 'ok';
+      if (state.lastTx.ackTone === 'pending') {
+        state.lastTx.detail = 'Waiting for radio TX queue and mesh rebroadcast (implicit ACK)...';
+      }
       setFeedback(`Sent to Ch ${state.channelIndex} (packet #${packetId}).`, 'ok');
       addLog(`TX Ch ${state.channelIndex} (#${packetId}): ${payload}`);
     } catch (err) {
+      state.lastTx.bleText = 'Write failed';
+      state.lastTx.bleTone = 'err';
+      state.lastTx.queueText = '-';
+      state.lastTx.queueTone = '';
+      state.lastTx.ackText = '-';
+      state.lastTx.ackTone = '';
+      state.lastTx.detail = err.message || 'BLE write failed.';
       setFeedback(err.message || 'Send failed.', 'err');
       addLog(`Send failed: ${err.message}`);
     } finally {

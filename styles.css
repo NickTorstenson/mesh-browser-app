@@ -302,6 +302,60 @@ textarea {
   color: var(--red);
 }
 
+.tx-debug {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tx-debug-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tx-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tx-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.tx-label {
+  color: var(--muted);
+}
+
+.tx-val {
+  font-weight: 600;
+  text-align: right;
+}
+
+.tx-pending {
+  color: var(--amber);
+}
+
+.tx-ok {
+  color: var(--green);
+}
+
+.tx-err {
+  color: var(--red);
+}
+
 .preview-box {
   background: var(--bg);
   border: 1px solid var(--border);

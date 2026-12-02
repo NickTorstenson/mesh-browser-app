@@ -133,6 +133,28 @@
 
       <button id="sendBtn" type="button" class="btn btn-send" disabled>Send to Channel 1</button>
       <p id="sendFeedback" class="meta" aria-live="polite"></p>
+
+      <div id="txDebugBox" class="tx-debug hidden" aria-live="polite">
+        <div class="tx-debug-head">
+          <span>TX Debug</span>
+          <span id="txPacketId" class="bytes"></span>
+        </div>
+        <div class="tx-steps">
+          <div class="tx-row">
+            <span class="tx-label">1. BLE &rarr; Radio</span>
+            <span id="txStepBle" class="tx-val">-</span>
+          </div>
+          <div class="tx-row">
+            <span class="tx-label">2. Radio TX Queue</span>
+            <span id="txStepQueue" class="tx-val">-</span>
+          </div>
+          <div class="tx-row">
+            <span class="tx-label">3. Mesh ACK / Relay</span>
+            <span id="txStepAck" class="tx-val">-</span>
+          </div>
+        </div>
+        <p id="txDetail" class="meta"></p>
+      </div>
     </section>
 
     <!-- Lightweight Activity Log -->

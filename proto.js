@@ -4,6 +4,28 @@ const textDecoder = new TextDecoder();
 export const DATA_PAYLOAD_LEN = 233;
 export const BROADCAST_NUM = 0xffffffff;
 export const TEXT_MESSAGE_APP = 1;
+export const ROUTING_APP = 5;
+
+export const ROUTING_ERROR_NAMES = {
+  0: 'NONE',
+  1: 'NO_ROUTE',
+  2: 'GOT_NAK',
+  3: 'TIMEOUT',
+  4: 'NO_INTERFACE',
+  5: 'MAX_RETRANSMIT',
+  6: 'NO_CHANNEL',
+  7: 'TOO_LARGE',
+  8: 'NO_RESPONSE',
+  9: 'DUTY_CYCLE_LIMIT',
+  32: 'BAD_REQUEST',
+  33: 'NOT_AUTHORIZED',
+  34: 'PKI_FAILED',
+  35: 'PKI_UNKNOWN_PUBKEY',
+  36: 'ADMIN_BAD_SESSION_KEY',
+  37: 'ADMIN_PUBLIC_KEY_UNAUTHORIZED',
+  38: 'RATE_LIMIT_EXCEEDED',
+  39: 'PKI_SEND_FAIL_PUBLIC_KEY',
+};
 
 function writeVarint(out, value) {
   let v = BigInt.asUintN(64, BigInt(value));
@@ -71,6 +93,15 @@ function readFixed32(bytes, offset) {
       (bytes[offset + 3] << 24)) >>>
     0
   );
+}
+
+function readFloat32(bytes, offset) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 4);
+  return view.getFloat32(0, true);
+}
+
+function readInt32Varint(val) {
+  return Number(BigInt.asIntN(32, val));
 }
 
 function readLengthDelimited(bytes, offset) {
@@ -222,8 +253,59 @@ function decodeChannel(bytes) {
   return channel;
 }
 
+function decodeRouting(bytes) {
+  const routing = { errorReason: 0, errorName: 'NONE' };
+  let offset = 0;
+  while (offset < bytes.length) {
+    const tag = readVarint(bytes, offset);
+    offset = tag.nextOffset;
+    const fieldNum = Number(tag.value >> 3n);
+    const wireType = Number(tag.value & 0x7n);
+    if (fieldNum === 3 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      routing.errorReason = Number(val.value);
+      routing.errorName = ROUTING_ERROR_NAMES[routing.errorReason] || `ERR_${routing.errorReason}`;
+      offset = val.nextOffset;
+    } else {
+      offset = skipField(bytes, offset, wireType);
+    }
+  }
+  return routing;
+}
+
+function decodeQueueStatus(bytes) {
+  const qs = { res: 0, free: 0, maxlen: 0, meshPacketId: 0 };
+  let offset = 0;
+  while (offset < bytes.length) {
+    const tag = readVarint(bytes, offset);
+    offset = tag.nextOffset;
+    const fieldNum = Number(tag.value >> 3n);
+    const wireType = Number(tag.value & 0x7n);
+    if (fieldNum === 1 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      qs.res = readInt32Varint(val.value);
+      offset = val.nextOffset;
+    } else if (fieldNum === 2 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      qs.free = Number(val.value) >>> 0;
+      offset = val.nextOffset;
+    } else if (fieldNum === 3 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      qs.maxlen = Number(val.value) >>> 0;
+      offset = val.nextOffset;
+    } else if (fieldNum === 4 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      qs.meshPacketId = Number(val.value) >>> 0;
+      offset = val.nextOffset;
+    } else {
+      offset = skipField(bytes, offset, wireType);
+    }
+  }
+  return qs;
+}
+
 function decodeData(bytes) {
-  const data = { portnum: 0, payload: new Uint8Array(0) };
+  const data = { portnum: 0, payload: new Uint8Array(0), requestId: 0 };
   let offset = 0;
   while (offset < bytes.length) {
     const tag = readVarint(bytes, offset);
@@ -238,15 +320,32 @@ function decodeData(bytes) {
       const { slice, nextOffset } = readLengthDelimited(bytes, offset);
       data.payload = slice;
       offset = nextOffset;
+    } else if (fieldNum === 6 && wireType === 5) {
+      data.requestId = readFixed32(bytes, offset);
+      offset += 4;
     } else {
       offset = skipField(bytes, offset, wireType);
     }
+  }
+  if (data.portnum === ROUTING_APP && data.payload.length > 0) {
+    data.routing = decodeRouting(data.payload);
   }
   return data;
 }
 
 function decodeMeshPacket(bytes) {
-  const packet = { from: 0, channel: 0, id: 0, decoded: null };
+  const packet = {
+    from: 0,
+    to: 0,
+    channel: 0,
+    decoded: null,
+    id: 0,
+    rxSnr: 0,
+    hopLimit: 0,
+    rxRssi: 0,
+    hopStart: 0,
+    relayNode: 0,
+  };
   let offset = 0;
   while (offset < bytes.length) {
     const tag = readVarint(bytes, offset);
@@ -255,6 +354,9 @@ function decodeMeshPacket(bytes) {
     const wireType = Number(tag.value & 0x7n);
     if (fieldNum === 1 && wireType === 5) {
       packet.from = readFixed32(bytes, offset);
+      offset += 4;
+    } else if (fieldNum === 2 && wireType === 5) {
+      packet.to = readFixed32(bytes, offset);
       offset += 4;
     } else if (fieldNum === 3 && wireType === 0) {
       const val = readVarint(bytes, offset);
@@ -267,6 +369,25 @@ function decodeMeshPacket(bytes) {
     } else if (fieldNum === 6 && wireType === 5) {
       packet.id = readFixed32(bytes, offset);
       offset += 4;
+    } else if (fieldNum === 8 && wireType === 5) {
+      packet.rxSnr = readFloat32(bytes, offset);
+      offset += 4;
+    } else if (fieldNum === 9 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      packet.hopLimit = Number(val.value) >>> 0;
+      offset = val.nextOffset;
+    } else if (fieldNum === 12 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      packet.rxRssi = readInt32Varint(val.value);
+      offset = val.nextOffset;
+    } else if (fieldNum === 15 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      packet.hopStart = Number(val.value) >>> 0;
+      offset = val.nextOffset;
+    } else if (fieldNum === 19 && wireType === 0) {
+      const val = readVarint(bytes, offset);
+      packet.relayNode = Number(val.value) >>> 0;
+      offset = val.nextOffset;
     } else {
       offset = skipField(bytes, offset, wireType);
     }
@@ -303,6 +424,10 @@ export function decodeFromRadio(bytes) {
     } else if (fieldNum === 10 && wireType === 2) {
       const { slice, nextOffset } = readLengthDelimited(bytes, offset);
       result.channel = decodeChannel(slice);
+      offset = nextOffset;
+    } else if (fieldNum === 11 && wireType === 2) {
+      const { slice, nextOffset } = readLengthDelimited(bytes, offset);
+      result.queueStatus = decodeQueueStatus(slice);
       offset = nextOffset;
     } else {
       offset = skipField(bytes, offset, wireType);

@@ -148,17 +148,16 @@ export class MeshtasticBleClient {
     }
   }
 
-  async sendText(text, channelIndex) {
+  async sendText(text, channelIndex, packetId = generatePacketId()) {
     if (!this.isConnected) {
       throw new Error('Radio is not connected.');
     }
-    const packetId = generatePacketId();
     const frame = encodeTextMessage({
       text,
       channelIndex,
       packetId,
       hopLimit: 3,
-      wantAck: false,
+      wantAck: true,
     });
     await this.writeToRadio(frame);
     this.scheduleDrain();
