@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Mesh Sender</title>
+  <meta name="description" content="Connect to Meshtastic over Bluetooth (Bluefy / Web BLE) and send formatted messages to a channel.">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Mesh Sender">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="app">
+    <header class="app-header">
+      <div>
+        <h1>Mesh Sender</h1>
+        <p class="subtitle">Wio L1 Pro &middot; Web Bluetooth</p>
+      </div>
+      <span id="statusBadge" class="badge badge-idle">Disconnected</span>
+    </header>
+
+    <section id="envWarning" class="banner banner-warn hidden" role="alert"></section>
+
+    <!-- Step 1: Connect -->
+    <section class="card" aria-labelledby="step1-title">
+      <div class="card-head">
+        <span class="step-num">1</span>
+        <h2 id="step1-title">Connect Radio</h2>
+      </div>
+      <div class="row">
+        <button id="connectBtn" type="button" class="btn btn-primary">Connect Bluetooth</button>
+        <button id="disconnectBtn" type="button" class="btn btn-ghost hidden">Disconnect</button>
+      </div>
+      <p id="deviceInfo" class="meta">Pair with your Meshtastic radio over BLE (use Bluefy on iPhone).</p>
+    </section>
+
+    <!-- Step 2: Select Channel -->
+    <section class="card" aria-labelledby="step2-title">
+      <div class="card-head">
+        <span class="step-num">2</span>
+        <h2 id="step2-title">Channel</h2>
+      </div>
+      <label class="field">
+        <span>Target Channel (0&ndash;7)</span>
+        <select id="channelSelect"></select>
+      </label>
+      <p id="channelHint" class="meta">Connect to load channel names from your radio, or pick an index now.</p>
+    </section>
+
+    <!-- Step 3: Format & Send Message -->
+    <section class="card" aria-labelledby="step3-title">
+      <div class="card-head">
+        <span class="step-num">3</span>
+        <h2 id="step3-title">Message</h2>
+      </div>
+
+      <div class="segmented" role="tablist" aria-label="Message format">
+        <button id="modeSensorBtn" type="button" class="seg-btn active" role="tab" aria-selected="true">Sensor JSON</button>
+        <button id="modeCustomBtn" type="button" class="seg-btn" role="tab" aria-selected="false">Custom</button>
+      </div>
+
+      <!-- Sensor JSON Mode -->
+      <div id="sensorForm" class="stack">
+        <div class="grid-2">
+          <label class="field">
+            <span>Node ID</span>
+            <input id="nodeIdInput" type="text" placeholder="!1234abcd" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span>Variable</span>
+            <select id="varSelect">
+              <option value="verification_key">verification_key</option>
+              <option value="ambient_temperature">ambient_temperature</option>
+              <option value="ambient_humidity">ambient_humidity</option>
+              <option value="soil_humidity">soil_humidity</option>
+              <option value="door_open">door_open</option>
+              <option value="light_level">light_level</option>
+              <option value="is_at_school">is_at_school</option>
+              <option value="__custom__">Custom variable...</option>
+            </select>
+          </label>
+        </div>
+
+        <label id="customVarWrap" class="field hidden">
+          <span>Custom Variable Name</span>
+          <input id="customVarInput" type="text" placeholder="my_variable" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Value</span>
+            <input id="valueInput" type="text" placeholder="true, 72.5, or text" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Timestamp</span>
+            <select id="tsModeSelect">
+              <option value="auto">Auto UTC on send</option>
+              <option value="custom">Custom ISO string</option>
+            </select>
+          </label>
+        </div>
+
+        <label id="customTsWrap" class="field hidden">
+          <span>Custom Timestamp</span>
+          <input id="customTsInput" type="text" placeholder="2026-12-02T15:30:00Z" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="preview-box">
+          <div class="preview-head">
+            <span>Payload Preview</span>
+            <span id="sensorBytes" class="bytes">0 / 233 B</span>
+          </div>
+          <pre id="jsonPreview"></pre>
+        </div>
+      </div>
+
+      <!-- Custom Message Mode -->
+      <div id="customForm" class="stack hidden">
+        <label class="field">
+          <span>Custom Message / JSON</span>
+          <textarea id="customMsgInput" rows="4" placeholder="Type any text or JSON payload..."></textarea>
+        </label>
+        <div class="preview-head">
+          <span class="meta">UTF-8 length (Meshtastic limit: 233 B)</span>
+          <span id="customBytes" class="bytes">0 / 233 B</span>
+        </div>
+      </div>
+
+      <button id="sendBtn" type="button" class="btn btn-send" disabled>Send to Channel 1</button>
+      <p id="sendFeedback" class="meta" aria-live="polite"></p>
+    </section>
+
+    <!-- Lightweight Activity Log -->
+    <section class="card card-compact" aria-labelledby="log-title">
+      <div class="card-head-between">
+        <h2 id="log-title">Activity</h2>
+        <button id="clearLogBtn" type="button" class="link-btn">Clear</button>
+      </div>
+      <ul id="logList" class="log-list"></ul>
+    </section>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
