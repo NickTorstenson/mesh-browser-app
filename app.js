@@ -50,6 +50,10 @@ const el = {
   txStepQueue: document.getElementById('txStepQueue'),
   txStepAck: document.getElementById('txStepAck'),
   txDetail: document.getElementById('txDetail'),
+  rxCount: document.getElementById('rxCount'),
+  rxEmpty: document.getElementById('rxEmpty'),
+  rxList: document.getElementById('rxList'),
+  clearRxBtn: document.getElementById('clearRxBtn'),
   logList: document.getElementById('logList'),
   clearLogBtn: document.getElementById('clearLogBtn'),
 };
@@ -71,6 +75,7 @@ const state = {
   radioNodeId: '',
   channels: new Map(),
   lastTx: null,
+  rxMessages: [],
 };
 
 function loadSavedState() {
@@ -281,6 +286,54 @@ function formatPacketMeta(packet) {
   return parts.join(', ');
 }
 
+function formatChannelLabel(channelIndex) {
+  const ch = state.channels.get(channelIndex);
+  if (ch?.name) return `Ch ${channelIndex} · ${ch.name}`;
+  if (ch?.role === 1) return `Ch ${channelIndex} · Primary`;
+  return `Ch ${channelIndex}`;
+}
+
+function renderRxLog() {
+  const count = state.rxMessages.length;
+  el.rxCount.textContent = String(count);
+  el.rxEmpty.classList.toggle('hidden', count > 0);
+  el.rxList.classList.toggle('hidden', count === 0);
+  el.rxList.innerHTML = '';
+
+  for (const item of state.rxMessages) {
+    const li = document.createElement('li');
+    li.className = 'rx-item';
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'rx-meta';
+
+    const chBadge = document.createElement('span');
+    chBadge.className = 'rx-ch';
+    chBadge.textContent = formatChannelLabel(item.channel);
+
+    const senderTime = document.createElement('span');
+    senderTime.className = 'rx-sender';
+    senderTime.textContent = `${item.from} · ${item.time}`;
+
+    metaRow.append(chBadge, senderTime);
+
+    const textEl = document.createElement('p');
+    textEl.className = 'rx-text';
+    textEl.textContent = item.text;
+
+    li.append(metaRow, textEl);
+
+    if (item.meta) {
+      const signalEl = document.createElement('span');
+      signalEl.className = 'rx-signal';
+      signalEl.textContent = item.meta;
+      li.appendChild(signalEl);
+    }
+
+    el.rxList.appendChild(li);
+  }
+}
+
 function renderTxDebug() {
   const tx = state.lastTx;
   if (!tx) {
@@ -312,6 +365,7 @@ const ble = new MeshtasticBleClient({
     if (msg.channel) {
       state.channels.set(msg.channel.index, msg.channel);
       renderChannels();
+      renderRxLog();
       render();
     }
 
@@ -368,8 +422,16 @@ const ble = new MeshtasticBleClient({
     if (msg.packet?.decoded?.portnum === TEXT_MESSAGE_APP) {
       const text = new TextDecoder().decode(msg.packet.decoded.payload);
       const from = formatNodeId(msg.packet.from);
+      const channel = msg.packet.channel ?? 0;
       const meta = formatPacketMeta(msg.packet);
-      addLog(`RX Ch ${msg.packet.channel} ${from}${meta ? ` [${meta}]` : ''}: ${text}`);
+      const time = new Date().toLocaleTimeString([], { hour12: false });
+
+      state.rxMessages.unshift({ channel, from, text, meta, time });
+      if (state.rxMessages.length > 50) {
+        state.rxMessages.length = 50;
+      }
+      renderRxLog();
+      addLog(`RX ${formatChannelLabel(channel)} ${from}${meta ? ` [${meta}]` : ''}: ${text}`);
     }
   },
   onDisconnect() {
@@ -534,6 +596,11 @@ function bindEvents() {
       state.sending = false;
       render();
     }
+  });
+
+  el.clearRxBtn.addEventListener('click', () => {
+    state.rxMessages = [];
+    renderRxLog();
   });
 
   el.clearLogBtn.addEventListener('click', () => {

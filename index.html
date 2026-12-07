@@ -157,6 +157,19 @@
       </div>
     </section>
 
+    <!-- Received Messages Log -->
+    <section class="card card-compact" aria-labelledby="rx-title">
+      <div class="card-head-between">
+        <div class="card-head">
+          <h2 id="rx-title">Received Messages</h2>
+          <span id="rxCount" class="count-pill">0</span>
+        </div>
+        <button id="clearRxBtn" type="button" class="link-btn">Clear</button>
+      </div>
+      <p id="rxEmpty" class="meta">No messages received yet.</p>
+      <ul id="rxList" class="rx-list hidden" aria-live="polite"></ul>
+    </section>
+
     <!-- Lightweight Activity Log -->
     <section class="card card-compact" aria-labelledby="log-title">
       <div class="card-head-between">
