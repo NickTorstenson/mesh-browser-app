@@ -118,6 +118,49 @@ export function formatNodeId(nodeNum) {
   return '!' + (nodeNum >>> 0).toString(16).padStart(8, '0');
 }
 
+export function parseNodeId(nodeIdStr) {
+  if (typeof nodeIdStr !== 'string') return 0;
+  const cleaned = nodeIdStr.trim().replace(/^(!|0x)/i, '');
+  if (!/^[0-9a-fA-F]{1,8}$/.test(cleaned)) return 0;
+  return parseInt(cleaned, 16) >>> 0;
+}
+
+const DEFAULT_KEY = new Uint8Array([
+  212, 241, 187, 58, 32, 41, 7, 89, 240, 188, 255, 171, 207, 78, 105, 1,
+]);
+
+export function decodePskBase64(pskB64) {
+  const normalized = pskB64.trim().replace(/-/g, '+').replace(/_/g, '/');
+  if (!normalized) return new Uint8Array(0);
+  const raw = Uint8Array.from(atob(normalized), (c) => c.charCodeAt(0));
+  if (raw.length === 1 && raw[0] > 0) {
+    const expanded = new Uint8Array(DEFAULT_KEY);
+    expanded[expanded.length - 1] = (expanded[expanded.length - 1] + raw[0] - 1) & 0xff;
+    return expanded;
+  }
+  return raw;
+}
+
+function xorBytes(bytes) {
+  let acc = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    acc ^= bytes[i];
+  }
+  return acc;
+}
+
+export function computeChannelHash(channelName, pskBytes) {
+  return xorBytes(textEncoder.encode(channelName)) ^ xorBytes(pskBytes);
+}
+
+function buildMeshtasticNonce(packetId, fromNum) {
+  const nonce = new Uint8Array(16);
+  const view = new DataView(nonce.buffer);
+  view.setUint32(0, packetId >>> 0, true);
+  view.setUint32(8, fromNum >>> 0, true);
+  return nonce;
+}
+
 export function generatePacketId() {
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
@@ -339,6 +382,7 @@ function decodeMeshPacket(bytes) {
     to: 0,
     channel: 0,
     decoded: null,
+    encrypted: null,
     id: 0,
     rxSnr: 0,
     hopLimit: 0,
@@ -365,6 +409,10 @@ function decodeMeshPacket(bytes) {
     } else if (fieldNum === 4 && wireType === 2) {
       const { slice, nextOffset } = readLengthDelimited(bytes, offset);
       packet.decoded = decodeData(slice);
+      offset = nextOffset;
+    } else if (fieldNum === 5 && wireType === 2) {
+      const { slice, nextOffset } = readLengthDelimited(bytes, offset);
+      packet.encrypted = slice;
       offset = nextOffset;
     } else if (fieldNum === 6 && wireType === 5) {
       packet.id = readFixed32(bytes, offset);
@@ -434,4 +482,115 @@ export function decodeFromRadio(bytes) {
     }
   }
   return result;
+}
+
+/** Encrypt and wrap a text payload in an MQTT ServiceEnvelope protobuf. */
+export async function encodeEncryptedServiceEnvelope({
+  text,
+  fromNum,
+  packetId = generatePacketId(),
+  channelName,
+  pskBase64,
+  hopLimit = 3,
+}) {
+  const payload = textEncoder.encode(text);
+  if (payload.length > DATA_PAYLOAD_LEN) {
+    throw new Error(`Message exceeds ${DATA_PAYLOAD_LEN} byte Meshtastic limit (${payload.length} bytes).`);
+  }
+  if (!fromNum) {
+    throw new Error('Valid hex Node ID (e.g. !d0ed74a1) is required for MQTT encryption.');
+  }
+
+  const keyBytes = decodePskBase64(pskBase64);
+  if (keyBytes.length !== 16 && keyBytes.length !== 32) {
+    throw new Error(`Invalid Channel PSK length (${keyBytes.length} bytes; expected 16 or 32).`);
+  }
+
+  const dataOut = [];
+  writeTag(dataOut, 1, 0); // Data.portnum = TEXT_MESSAGE_APP
+  writeVarint(dataOut, TEXT_MESSAGE_APP);
+  writeBytesField(dataOut, 2, payload);
+
+  const cryptoKey = await crypto.subtle.importKey('raw', keyBytes, 'AES-CTR', false, ['encrypt']);
+  const encryptedBuf = await crypto.subtle.encrypt(
+    { name: 'AES-CTR', counter: buildMeshtasticNonce(packetId, fromNum), length: 64 },
+    cryptoKey,
+    new Uint8Array(dataOut),
+  );
+  const encryptedBytes = new Uint8Array(encryptedBuf);
+
+  const channelHash = computeChannelHash(channelName, keyBytes);
+  const pktOut = [];
+  writeTag(pktOut, 1, 5); // MeshPacket.from (fixed32)
+  writeFixed32(pktOut, fromNum);
+  writeTag(pktOut, 2, 5); // MeshPacket.to (fixed32)
+  writeFixed32(pktOut, BROADCAST_NUM);
+  if (channelHash > 0) {
+    writeTag(pktOut, 3, 0); // MeshPacket.channel (uint32 xor hash)
+    writeVarint(pktOut, channelHash);
+  }
+  writeBytesField(pktOut, 5, encryptedBytes); // MeshPacket.encrypted
+  writeTag(pktOut, 6, 5); // MeshPacket.id (fixed32)
+  writeFixed32(pktOut, packetId);
+  if (hopLimit > 0) {
+    writeTag(pktOut, 9, 0);
+    writeVarint(pktOut, hopLimit);
+  }
+
+  const envOut = [];
+  writeBytesField(envOut, 1, pktOut); // ServiceEnvelope.packet
+  writeBytesField(envOut, 2, textEncoder.encode(channelName)); // ServiceEnvelope.channel_id
+  writeBytesField(envOut, 3, textEncoder.encode(formatNodeId(fromNum))); // ServiceEnvelope.gateway_id
+  return new Uint8Array(envOut);
+}
+
+/** Decode an MQTT ServiceEnvelope protobuf and decrypt MeshPacket.encrypted if needed. */
+export async function decodeServiceEnvelope(bytes, pskBase64 = '') {
+  const env = { packet: null, channelId: '', gatewayId: '' };
+  let offset = 0;
+  while (offset < bytes.length) {
+    const tag = readVarint(bytes, offset);
+    offset = tag.nextOffset;
+    const fieldNum = Number(tag.value >> 3n);
+    const wireType = Number(tag.value & 0x7n);
+
+    if (fieldNum === 1 && wireType === 2) {
+      const { slice, nextOffset } = readLengthDelimited(bytes, offset);
+      env.packet = decodeMeshPacket(slice);
+      offset = nextOffset;
+    } else if (fieldNum === 2 && wireType === 2) {
+      const { slice, nextOffset } = readLengthDelimited(bytes, offset);
+      env.channelId = textDecoder.decode(slice);
+      offset = nextOffset;
+    } else if (fieldNum === 3 && wireType === 2) {
+      const { slice, nextOffset } = readLengthDelimited(bytes, offset);
+      env.gatewayId = textDecoder.decode(slice);
+      offset = nextOffset;
+    } else {
+      offset = skipField(bytes, offset, wireType);
+    }
+  }
+
+  if (env.packet && !env.packet.decoded && env.packet.encrypted && pskBase64.trim()) {
+    try {
+      const keyBytes = decodePskBase64(pskBase64);
+      if (keyBytes.length === 16 || keyBytes.length === 32) {
+        const cryptoKey = await crypto.subtle.importKey('raw', keyBytes, 'AES-CTR', false, ['decrypt']);
+        const plainBuf = await crypto.subtle.decrypt(
+          {
+            name: 'AES-CTR',
+            counter: buildMeshtasticNonce(env.packet.id, env.packet.from),
+            length: 64,
+          },
+          cryptoKey,
+          env.packet.encrypted,
+        );
+        env.packet.decoded = decodeData(new Uint8Array(plainBuf));
+      }
+    } catch {
+      // Leave packet.decoded null if PSK doesn't match or payload is corrupt.
+    }
+  }
+
+  return env;
 }

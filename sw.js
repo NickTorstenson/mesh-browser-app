@@ -1,10 +1,11 @@
-const CACHE_NAME = 'mesh-sender-v1';
+const CACHE_NAME = 'mesh-sender-v2';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './ble.js',
+  './mqtt-ws.js',
   './proto.js',
   './manifest.webmanifest',
   './icon.svg',

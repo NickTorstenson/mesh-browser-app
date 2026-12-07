@@ -152,8 +152,77 @@
             <span class="tx-label">3. Mesh ACK / Relay</span>
             <span id="txStepAck" class="tx-val">-</span>
           </div>
+          <div id="txMqttRow" class="tx-row hidden">
+            <span class="tx-label">4. MQTT Publish</span>
+            <span id="txStepMqtt" class="tx-val">-</span>
+          </div>
         </div>
         <p id="txDetail" class="meta"></p>
+      </div>
+    </section>
+
+    <!-- Optional MQTT (WebSocket Bridge) -->
+    <section class="card card-compact" aria-labelledby="mqtt-title">
+      <div class="card-head-between">
+        <div class="card-head">
+          <h2 id="mqtt-title">MQTT (Optional)</h2>
+          <span id="mqttBadge" class="badge badge-idle">Off</span>
+        </div>
+        <label class="toggle-wrap">
+          <input id="mqttEnableToggle" type="checkbox">
+          <span>Enable</span>
+        </label>
+      </div>
+
+      <div id="mqttBody" class="stack hidden">
+        <label class="field">
+          <span>WebSocket Bridge URL (wss://)</span>
+          <input id="mqttUrlInput" type="url" placeholder="wss://your-bridge-host/mqtt" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Username</span>
+            <input id="mqttUserInput" type="text" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="mqttPassInput" type="password" autocomplete="off">
+          </label>
+        </div>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Root Topic</span>
+            <input id="mqttRootInput" type="text" placeholder="msh/US" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span>Channel Name</span>
+            <input id="mqttChannelInput" type="text" placeholder="SENG3240" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Channel PSK (Base64)</span>
+          <input id="mqttPskInput" type="text" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="check-row">
+          <label class="check-item">
+            <input id="mqttRxCheck" type="checkbox">
+            <span>RX (Subscribe)</span>
+          </label>
+          <label class="check-item">
+            <input id="mqttTxCheck" type="checkbox">
+            <span>TX (Publish)</span>
+          </label>
+        </div>
+
+        <div class="row">
+          <button id="mqttConnectBtn" type="button" class="btn btn-primary">Connect MQTT</button>
+          <button id="mqttDisconnectBtn" type="button" class="btn btn-ghost hidden">Disconnect</button>
+        </div>
+        <p id="mqttHint" class="meta">Browsers require a wss:// bridge for mqtt.meshtastic.org:1883 (see README).</p>
       </div>
     </section>
 

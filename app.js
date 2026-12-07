@@ -1,8 +1,12 @@
 import { MeshtasticBleClient } from './ble.js';
+import { MqttWsClient } from './mqtt-ws.js';
 import {
   DATA_PAYLOAD_LEN,
+  decodeServiceEnvelope,
+  encodeEncryptedServiceEnvelope,
   formatNodeId,
   generatePacketId,
+  parseNodeId,
   ROUTING_APP,
   TEXT_MESSAGE_APP,
   utf8ByteLength,
@@ -49,7 +53,23 @@ const el = {
   txStepBle: document.getElementById('txStepBle'),
   txStepQueue: document.getElementById('txStepQueue'),
   txStepAck: document.getElementById('txStepAck'),
+  txMqttRow: document.getElementById('txMqttRow'),
+  txStepMqtt: document.getElementById('txStepMqtt'),
   txDetail: document.getElementById('txDetail'),
+  mqttBadge: document.getElementById('mqttBadge'),
+  mqttEnableToggle: document.getElementById('mqttEnableToggle'),
+  mqttBody: document.getElementById('mqttBody'),
+  mqttUrlInput: document.getElementById('mqttUrlInput'),
+  mqttUserInput: document.getElementById('mqttUserInput'),
+  mqttPassInput: document.getElementById('mqttPassInput'),
+  mqttRootInput: document.getElementById('mqttRootInput'),
+  mqttChannelInput: document.getElementById('mqttChannelInput'),
+  mqttPskInput: document.getElementById('mqttPskInput'),
+  mqttRxCheck: document.getElementById('mqttRxCheck'),
+  mqttTxCheck: document.getElementById('mqttTxCheck'),
+  mqttConnectBtn: document.getElementById('mqttConnectBtn'),
+  mqttDisconnectBtn: document.getElementById('mqttDisconnectBtn'),
+  mqttHint: document.getElementById('mqttHint'),
   rxCount: document.getElementById('rxCount'),
   rxEmpty: document.getElementById('rxEmpty'),
   rxList: document.getElementById('rxList'),
@@ -76,6 +96,18 @@ const state = {
   channels: new Map(),
   lastTx: null,
   rxMessages: [],
+  mqttEnabled: false,
+  mqttUrl: '',
+  mqttUser: 'meshdev',
+  mqttPass: 'large4cats',
+  mqttRoot: 'msh/US',
+  mqttChannel: 'SENG3240',
+  mqttPsk: '/lUmI6wPrYPjwzvhaUgip7yiVLI939xy4tAcXwGlANQ=',
+  mqttRx: true,
+  mqttTx: true,
+  mqttConnecting: false,
+  mqttConnected: false,
+  mqttError: '',
 };
 
 function loadSavedState() {
@@ -95,6 +127,15 @@ function loadSavedState() {
       if (saved.tsMode === 'auto' || saved.tsMode === 'custom') state.tsMode = saved.tsMode;
       if (typeof saved.customTs === 'string') state.customTs = saved.customTs;
       if (typeof saved.customMsg === 'string') state.customMsg = saved.customMsg;
+      if (typeof saved.mqttEnabled === 'boolean') state.mqttEnabled = saved.mqttEnabled;
+      if (typeof saved.mqttUrl === 'string') state.mqttUrl = saved.mqttUrl;
+      if (typeof saved.mqttUser === 'string') state.mqttUser = saved.mqttUser;
+      if (typeof saved.mqttPass === 'string') state.mqttPass = saved.mqttPass;
+      if (typeof saved.mqttRoot === 'string') state.mqttRoot = saved.mqttRoot;
+      if (typeof saved.mqttChannel === 'string') state.mqttChannel = saved.mqttChannel;
+      if (typeof saved.mqttPsk === 'string') state.mqttPsk = saved.mqttPsk;
+      if (typeof saved.mqttRx === 'boolean') state.mqttRx = saved.mqttRx;
+      if (typeof saved.mqttTx === 'boolean') state.mqttTx = saved.mqttTx;
     }
   } catch {
     // Ignore malformed localStorage state.
@@ -115,6 +156,15 @@ function saveState() {
         tsMode: state.tsMode,
         customTs: state.customTs,
         customMsg: state.customMsg,
+        mqttEnabled: state.mqttEnabled,
+        mqttUrl: state.mqttUrl,
+        mqttUser: state.mqttUser,
+        mqttPass: state.mqttPass,
+        mqttRoot: state.mqttRoot,
+        mqttChannel: state.mqttChannel,
+        mqttPsk: state.mqttPsk,
+        mqttRx: state.mqttRx,
+        mqttTx: state.mqttTx,
       }),
     );
   } catch {
@@ -257,16 +307,73 @@ function render() {
 
   const chInfo = state.channels.get(state.channelIndex);
   const chName = chInfo?.name ? ` (${chInfo.name})` : '';
-  el.sendBtn.textContent = state.sending
-    ? 'Sending...'
-    : `Send to Channel ${state.channelIndex}${chName}`;
+  const mqttReady = state.mqttEnabled && state.mqttConnected && state.mqttTx;
+  const canSend = state.connected || mqttReady;
+
+  if (state.sending) {
+    el.sendBtn.textContent = 'Sending...';
+  } else if (state.connected && mqttReady) {
+    el.sendBtn.textContent = `Send to Ch ${state.channelIndex}${chName} + MQTT`;
+  } else if (!state.connected && mqttReady) {
+    el.sendBtn.textContent = `Send via MQTT (${state.mqttChannel || 'SENG3240'})`;
+  } else {
+    el.sendBtn.textContent = `Send to Channel ${state.channelIndex}${chName}`;
+  }
 
   const emptyCustom = !isSensor && state.customMsg.trim().length === 0;
   const emptyVar = isSensor && state.variable === '__custom__' && state.customVar.trim().length === 0;
   const overLimit = byteLen > DATA_PAYLOAD_LEN;
-  el.sendBtn.disabled = !state.connected || state.sending || emptyCustom || emptyVar || overLimit;
+  el.sendBtn.disabled = !canSend || state.sending || emptyCustom || emptyVar || overLimit;
 
+  renderMqtt();
   renderTxDebug();
+}
+
+function renderMqtt() {
+  el.mqttEnableToggle.checked = state.mqttEnabled;
+  el.mqttBody.classList.toggle('hidden', !state.mqttEnabled);
+
+  if (!state.mqttEnabled) {
+    el.mqttBadge.textContent = 'Off';
+    el.mqttBadge.className = 'badge badge-idle';
+  } else if (state.mqttConnecting) {
+    el.mqttBadge.textContent = 'Connecting...';
+    el.mqttBadge.className = 'badge badge-busy';
+  } else if (state.mqttConnected) {
+    el.mqttBadge.textContent = 'Connected';
+    el.mqttBadge.className = 'badge badge-ok';
+  } else if (state.mqttError) {
+    el.mqttBadge.textContent = 'Error';
+    el.mqttBadge.className = 'badge badge-err';
+  } else {
+    el.mqttBadge.textContent = 'Disconnected';
+    el.mqttBadge.className = 'badge badge-idle';
+  }
+
+  el.mqttConnectBtn.disabled = !state.mqttEnabled || state.mqttConnecting || state.mqttConnected;
+  el.mqttConnectBtn.textContent = state.mqttConnected
+    ? 'MQTT Connected'
+    : state.mqttConnecting
+      ? 'Connecting...'
+      : 'Connect MQTT';
+  el.mqttDisconnectBtn.classList.toggle('hidden', !state.mqttConnected);
+
+  if (state.mqttError) {
+    el.mqttHint.textContent = state.mqttError;
+    el.mqttHint.className = 'meta meta-err';
+  } else if (state.mqttConnected) {
+    const root = cleanRootTopic();
+    const ch = state.mqttChannel.trim() || 'SENG3240';
+    el.mqttHint.textContent = `Topic: ${root}/2/e/${ch}/#`;
+    el.mqttHint.className = 'meta meta-ok';
+  } else {
+    el.mqttHint.textContent = 'Browsers require a wss:// bridge for mqtt.meshtastic.org:1883 (see README).';
+    el.mqttHint.className = 'meta';
+  }
+}
+
+function cleanRootTopic() {
+  return (state.mqttRoot.trim() || 'msh/US').replace(/\/+$/, '');
 }
 
 function setTxStep(targetEl, text, tone) {
@@ -308,8 +415,9 @@ function renderRxLog() {
     metaRow.className = 'rx-meta';
 
     const chBadge = document.createElement('span');
-    chBadge.className = 'rx-ch';
-    chBadge.textContent = formatChannelLabel(item.channel);
+    chBadge.className = item.isMqtt ? 'rx-ch rx-ch-mqtt' : 'rx-ch';
+    const label = item.channelName || formatChannelLabel(item.channel);
+    chBadge.textContent = item.source === 'LoRa + MQTT' ? `${label} · LoRa+MQTT` : label;
 
     const senderTime = document.createElement('span');
     senderTime.className = 'rx-sender';
@@ -334,6 +442,39 @@ function renderRxLog() {
   }
 }
 
+function recordRxMessage({ packetId, fromNum, channel = 0, channelName = '', text, meta = '', source = 'LoRa', isMqtt = false }) {
+  const dedupKey = fromNum && packetId ? `${fromNum >>> 0}:${packetId >>> 0}` : '';
+  if (dedupKey) {
+    const existing = state.rxMessages.find((m) => m.dedupKey === dedupKey);
+    if (existing) {
+      if (existing.source !== source && existing.source !== 'LoRa + MQTT') {
+        existing.source = 'LoRa + MQTT';
+        renderRxLog();
+      }
+      return false;
+    }
+  }
+
+  const from = fromNum ? formatNodeId(fromNum) : 'unknown';
+  const time = new Date().toLocaleTimeString([], { hour12: false });
+  state.rxMessages.unshift({
+    dedupKey,
+    channel,
+    channelName,
+    from,
+    text,
+    meta,
+    source,
+    isMqtt,
+    time,
+  });
+  if (state.rxMessages.length > 50) {
+    state.rxMessages.length = 50;
+  }
+  renderRxLog();
+  return true;
+}
+
 function renderTxDebug() {
   const tx = state.lastTx;
   if (!tx) {
@@ -345,7 +486,80 @@ function renderTxDebug() {
   setTxStep(el.txStepBle, tx.bleText, tx.bleTone);
   setTxStep(el.txStepQueue, tx.queueText, tx.queueTone);
   setTxStep(el.txStepAck, tx.ackText, tx.ackTone);
+  el.txMqttRow.classList.toggle('hidden', !tx.showMqtt);
+  if (tx.showMqtt) {
+    setTxStep(el.txStepMqtt, tx.mqttText, tx.mqttTone);
+  }
   el.txDetail.textContent = tx.detail;
+}
+
+const mqtt = new MqttWsClient({
+  async onMessage(topic, payloadBytes) {
+    if (!state.mqttEnabled || !state.mqttRx) return;
+    try {
+      const env = await decodeServiceEnvelope(payloadBytes, state.mqttPsk);
+      const pkt = env.packet;
+      if (!pkt?.decoded || pkt.decoded.portnum !== TEXT_MESSAGE_APP) return;
+
+      const text = new TextDecoder().decode(pkt.decoded.payload);
+      const chName = env.channelId || state.mqttChannel || 'MQTT';
+      const meta = env.gatewayId ? `gw ${env.gatewayId}` : '';
+      const added = recordRxMessage({
+        packetId: pkt.id,
+        fromNum: pkt.from,
+        channel: pkt.channel,
+        channelName: `MQTT · ${chName}`,
+        text,
+        meta,
+        source: 'MQTT',
+        isMqtt: true,
+      });
+      if (added) {
+        addLog(`RX MQTT (${chName}) ${formatNodeId(pkt.from)}: ${text}`);
+      }
+    } catch {
+      // Ignore unparseable/non-matching envelopes on shared topics.
+    }
+  },
+  onDisconnect() {
+    state.mqttConnected = false;
+    state.mqttConnecting = false;
+    addLog('MQTT disconnected.');
+    render();
+  },
+  onError(err) {
+    state.mqttError = err.message;
+    addLog(`MQTT error: ${err.message}`);
+    render();
+  },
+});
+
+async function connectMqtt() {
+  state.mqttConnecting = true;
+  state.mqttError = '';
+  render();
+  try {
+    await mqtt.connect({
+      url: state.mqttUrl,
+      username: state.mqttUser,
+      password: state.mqttPass,
+    });
+    state.mqttConnected = true;
+    state.mqttConnecting = false;
+    const subTopic = `${cleanRootTopic()}/2/e/${state.mqttChannel.trim() || 'SENG3240'}/#`;
+    if (state.mqttRx) {
+      mqtt.subscribe(subTopic);
+      addLog(`MQTT connected & subscribed: ${subTopic}`);
+    } else {
+      addLog('MQTT connected (TX only).');
+    }
+  } catch (err) {
+    state.mqttConnected = false;
+    state.mqttConnecting = false;
+    state.mqttError = err.message || 'MQTT connection failed.';
+    addLog(`MQTT connect failed: ${state.mqttError}`);
+  }
+  render();
 }
 
 const ble = new MeshtasticBleClient({
@@ -421,17 +635,20 @@ const ble = new MeshtasticBleClient({
 
     if (msg.packet?.decoded?.portnum === TEXT_MESSAGE_APP) {
       const text = new TextDecoder().decode(msg.packet.decoded.payload);
-      const from = formatNodeId(msg.packet.from);
       const channel = msg.packet.channel ?? 0;
       const meta = formatPacketMeta(msg.packet);
-      const time = new Date().toLocaleTimeString([], { hour12: false });
-
-      state.rxMessages.unshift({ channel, from, text, meta, time });
-      if (state.rxMessages.length > 50) {
-        state.rxMessages.length = 50;
+      const added = recordRxMessage({
+        packetId: msg.packet.id,
+        fromNum: msg.packet.from,
+        channel,
+        text,
+        meta,
+        source: 'LoRa',
+        isMqtt: false,
+      });
+      if (added) {
+        addLog(`RX ${formatChannelLabel(channel)} ${formatNodeId(msg.packet.from)}${meta ? ` [${meta}]` : ''}: ${text}`);
       }
-      renderRxLog();
-      addLog(`RX ${formatChannelLabel(channel)} ${from}${meta ? ` [${meta}]` : ''}: ${text}`);
     }
   },
   onDisconnect() {
@@ -471,7 +688,17 @@ function syncInputsFromState() {
   el.tsModeSelect.value = state.tsMode;
   el.customTsInput.value = state.customTs;
   el.customMsgInput.value = state.customMsg;
+  el.mqttEnableToggle.checked = state.mqttEnabled;
+  el.mqttUrlInput.value = state.mqttUrl;
+  el.mqttUserInput.value = state.mqttUser;
+  el.mqttPassInput.value = state.mqttPass;
+  el.mqttRootInput.value = state.mqttRoot;
+  el.mqttChannelInput.value = state.mqttChannel;
+  el.mqttPskInput.value = state.mqttPsk;
+  el.mqttRxCheck.checked = state.mqttRx;
+  el.mqttTxCheck.checked = state.mqttTx;
   renderChannels();
+  renderRxLog();
   render();
 }
 
@@ -537,6 +764,53 @@ function bindEvents() {
   bindField(el.valueInput, 'value');
   bindField(el.customTsInput, 'customTs');
   bindField(el.customMsgInput, 'customMsg');
+  bindField(el.mqttUrlInput, 'mqttUrl');
+  bindField(el.mqttUserInput, 'mqttUser');
+  bindField(el.mqttPassInput, 'mqttPass');
+  bindField(el.mqttRootInput, 'mqttRoot');
+  bindField(el.mqttChannelInput, 'mqttChannel');
+  bindField(el.mqttPskInput, 'mqttPsk');
+
+  el.mqttEnableToggle.addEventListener('change', () => {
+    state.mqttEnabled = el.mqttEnableToggle.checked;
+    state.mqttError = '';
+    if (!state.mqttEnabled) {
+      mqtt.disconnect();
+      state.mqttConnected = false;
+      state.mqttConnecting = false;
+    }
+    saveState();
+    render();
+  });
+
+  el.mqttRxCheck.addEventListener('change', () => {
+    state.mqttRx = el.mqttRxCheck.checked;
+    saveState();
+    if (state.mqttConnected && state.mqttRx) {
+      const subTopic = `${cleanRootTopic()}/2/e/${state.mqttChannel.trim() || 'SENG3240'}/#`;
+      mqtt.subscribe(subTopic);
+      addLog(`MQTT subscribed: ${subTopic}`);
+    }
+  });
+
+  el.mqttTxCheck.addEventListener('change', () => {
+    state.mqttTx = el.mqttTxCheck.checked;
+    saveState();
+    render();
+  });
+
+  el.mqttConnectBtn.addEventListener('click', () => {
+    void connectMqtt();
+  });
+
+  el.mqttDisconnectBtn.addEventListener('click', () => {
+    mqtt.disconnect();
+    state.mqttConnected = false;
+    state.mqttConnecting = false;
+    state.mqttError = '';
+    addLog('MQTT disconnected.');
+    render();
+  });
 
   el.varSelect.addEventListener('change', () => {
     state.variable = el.varSelect.value;
@@ -561,37 +835,87 @@ function bindEvents() {
     state.sending = true;
     setFeedback('');
     const packetId = generatePacketId();
+    const useBle = state.connected;
+    const useMqtt = state.mqttEnabled && state.mqttConnected && state.mqttTx;
+
     state.lastTx = {
       packetId,
       channelIndex: state.channelIndex,
-      bleText: 'Writing...',
-      bleTone: 'pending',
-      queueText: 'Waiting...',
-      queueTone: 'pending',
-      ackText: 'Waiting...',
-      ackTone: 'pending',
-      detail: 'Sending packet over BLE to your radio...',
+      bleText: useBle ? 'Writing...' : 'Skipped',
+      bleTone: useBle ? 'pending' : '',
+      queueText: useBle ? 'Waiting...' : '-',
+      queueTone: useBle ? 'pending' : '',
+      ackText: useBle ? 'Waiting...' : '-',
+      ackTone: useBle ? 'pending' : '',
+      showMqtt: useMqtt,
+      mqttText: useMqtt ? 'Publishing...' : '-',
+      mqttTone: useMqtt ? 'pending' : '',
+      detail: useBle
+        ? 'Sending packet over BLE to your radio...'
+        : 'Publishing encrypted ServiceEnvelope over MQTT...',
     };
     render();
+
+    const errors = [];
     try {
-      await ble.sendText(payload, state.channelIndex, packetId);
-      state.lastTx.bleText = 'Sent';
-      state.lastTx.bleTone = 'ok';
-      if (state.lastTx.ackTone === 'pending') {
-        state.lastTx.detail = 'Waiting for radio TX queue and mesh rebroadcast (implicit ACK)...';
+      if (useBle) {
+        try {
+          await ble.sendText(payload, state.channelIndex, packetId);
+          state.lastTx.bleText = 'Sent';
+          state.lastTx.bleTone = 'ok';
+          if (state.lastTx.ackTone === 'pending') {
+            state.lastTx.detail = 'Waiting for radio TX queue and mesh rebroadcast (implicit ACK)...';
+          }
+          addLog(`TX LoRa Ch ${state.channelIndex} (#${packetId}): ${payload}`);
+        } catch (err) {
+          state.lastTx.bleText = 'Write failed';
+          state.lastTx.bleTone = 'err';
+          state.lastTx.queueText = '-';
+          state.lastTx.queueTone = '';
+          state.lastTx.ackText = '-';
+          state.lastTx.ackTone = '';
+          errors.push(`BLE: ${err.message}`);
+          addLog(`LoRa send failed: ${err.message}`);
+        }
       }
-      setFeedback(`Sent to Ch ${state.channelIndex} (packet #${packetId}).`, 'ok');
-      addLog(`TX Ch ${state.channelIndex} (#${packetId}): ${payload}`);
-    } catch (err) {
-      state.lastTx.bleText = 'Write failed';
-      state.lastTx.bleTone = 'err';
-      state.lastTx.queueText = '-';
-      state.lastTx.queueTone = '';
-      state.lastTx.ackText = '-';
-      state.lastTx.ackTone = '';
-      state.lastTx.detail = err.message || 'BLE write failed.';
-      setFeedback(err.message || 'Send failed.', 'err');
-      addLog(`Send failed: ${err.message}`);
+
+      if (useMqtt) {
+        try {
+          const senderStr = (state.nodeId.trim() || state.radioNodeId).toLowerCase();
+          const fromNum = parseNodeId(senderStr);
+          if (!fromNum) {
+            throw new Error('Set a valid hex Node ID (e.g. !d0ed74a1) for MQTT TX.');
+          }
+          const chName = state.mqttChannel.trim() || 'SENG3240';
+          const envelope = await encodeEncryptedServiceEnvelope({
+            text: payload,
+            fromNum,
+            packetId,
+            channelName: chName,
+            pskBase64: state.mqttPsk,
+          });
+          const pubTopic = `${cleanRootTopic()}/2/e/${chName}/${formatNodeId(fromNum)}`;
+          mqtt.publish(pubTopic, envelope);
+          state.lastTx.mqttText = 'Published';
+          state.lastTx.mqttTone = 'ok';
+          if (!useBle) {
+            state.lastTx.detail = `Published to ${pubTopic}`;
+          }
+          addLog(`TX MQTT ${pubTopic} (#${packetId})`);
+        } catch (err) {
+          state.lastTx.mqttText = 'Failed';
+          state.lastTx.mqttTone = 'err';
+          errors.push(`MQTT: ${err.message}`);
+          addLog(`MQTT send failed: ${err.message}`);
+        }
+      }
+
+      if (errors.length > 0) {
+        state.lastTx.detail = errors.join(' | ');
+        setFeedback(errors.join(' | '), 'err');
+      } else {
+        setFeedback(`Sent packet #${packetId}.`, 'ok');
+      }
     } finally {
       state.sending = false;
       render();
